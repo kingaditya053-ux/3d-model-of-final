@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>3D Model Viewer</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b1020;
+      --panel: rgba(20, 28, 48, .88);
+      --line: rgba(255,255,255,.12);
+      --muted: #9aa8c2;
+      --accent: #78a9ff;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh; overflow: hidden;
+      background: radial-gradient(circle at 50% 0%, #1b2947 0, var(--bg) 55%);
+      color: #eef3ff; font: 14px/1.5 system-ui, -apple-system, Segoe UI, sans-serif;
+    }
+    #viewer { position: fixed; inset: 0; }
+    canvas { display: block; width: 100%; height: 100%; }
+    .topbar {
+      position: absolute; top: 18px; left: 18px; right: 18px;
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      pointer-events: none;
+    }
+    .brand, .status {
+      background: var(--panel); border: 1px solid var(--line);
+      backdrop-filter: blur(14px); border-radius: 14px; padding: 10px 14px;
+      box-shadow: 0 12px 35px rgba(0,0,0,.22);
+    }
+    .brand { pointer-events: auto; }
+    .brand strong { display: block; font-size: 14px; letter-spacing: .04em; }
+    .brand span, .status { color: var(--muted); font-size: 12px; }
+    .status { pointer-events: none; }
+    .panel {
+      position: absolute; left: 18px; top: 50%; transform: translateY(-50%);
+      width: 230px; padding: 16px; border-radius: 16px;
+      background: var(--panel); border: 1px solid var(--line);
+      backdrop-filter: blur(14px); box-shadow: 0 12px 35px rgba(0,0,0,.25);
+    }
+    .panel h2 { margin: 0 0 12px; font-size: 13px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+    .button {
+      width: 100%; margin: 5px 0; padding: 10px 12px; border-radius: 9px;
+      border: 1px solid var(--line); color: #eef3ff; background: rgba(255,255,255,.06);
+      text-align: left; cursor: pointer; font: inherit; transition: .18s ease;
+    }
+    .button:hover { background: rgba(120,169,255,.16); border-color: rgba(120,169,255,.5); }
+    .button.active { background: rgba(120,169,255,.2); border-color: var(--accent); }
+    .measure {
+      margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line);
+      color: var(--muted); font-size: 12px;
+    }
+    .measure strong { display: block; color: #eef3ff; font-size: 12px; margin-bottom: 5px; }
+    .measure div { display: flex; justify-content: space-between; gap: 8px; padding: 2px 0; }
+    .hint {
+      position: absolute; bottom: 18px; left: 50%; transform: translateX(-50%);
+      padding: 9px 14px; border: 1px solid var(--line); border-radius: 999px;
+      background: var(--panel); color: var(--muted); font-size: 12px;
+      white-space: nowrap; pointer-events: none;
+    }
+    #error {
+      display: none; position: absolute; inset: auto 18px 65px 18px; margin: auto;
+      max-width: 560px; padding: 12px 16px; border-radius: 12px;
+      color: #ffd7d7; background: rgba(105,25,35,.92); border: 1px solid rgba(255,120,120,.4);
+    }
+    @media (max-width: 650px) {
+      .topbar { top: 10px; left: 10px; right: 10px; }
+      .panel { left: 10px; top: auto; bottom: 58px; transform: none; width: 190px; padding: 12px; }
+      .hint { bottom: 12px; font-size: 10px; }
+      .status { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <div id="viewer"></div>
+  <header class="topbar">
+    <div class="brand"><strong>3D MODEL VIEWER</strong><span>Interactive STL preview</span></div>
+    <div class="status" id="status">Loading model…</div>
+  </header>
+
+  <aside class="panel">
+    <h2>Viewer controls</h2>
+    <button class="button" id="reset">⟲ &nbsp; Reset view</button>
+    <button class="button active" id="rotate">◌ &nbsp; Auto-rotate</button>
+    <button class="button" id="wireframe">▧ &nbsp; Wireframe</button>
+    <div class="measure">
+      <strong>Model dimensions</strong>
+      <div><span>Width</span><span id="dimX">—</span></div>
+      <div><span>Height</span><span id="dimY">—</span></div>
+      <div><span>Depth</span><span id="dimZ">—</span></div>
+      <div><span>Triangles</span><span id="triangles">—</span></div>
+    </div>
+  </aside>
+
+  <div class="hint">Drag to rotate · Scroll to zoom · Right-drag to pan</div>
+  <div id="error"></div>
+
+  <script type="module">
+    import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.module.js';
+    import { OrbitControls } from 'https://cdn.jsdelivr.net/npm/three@0.128.0/examples/jsm/controls/OrbitControls.js';
+    import { STLLoader } from 'https://cdn.jsdelivr.net/npm/three@0.128.0/examples/jsm/loaders/STLLoader.js';
+
+    const MODEL_URL = './final-comp2.stl';
+    const host = document.getElementById('viewer');
+    const status = document.getElementById('status');
+    const errorBox = document.getElementById('error');
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x0b1020);
+
+    const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.1, 100000);
+    camera.position.set(160, 130, 160);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    renderer.setSize(innerWidth, innerHeight);
+    renderer.outputEncoding = THREE.sRGBEncoding;
+    host.appendChild(renderer.domElement);
+
+    scene.add(new THREE.HemisphereLight(0xdce8ff, 0x283047, 1.45));
+    const keyLight = new THREE.DirectionalLight(0xffffff, 2.1);
+    keyLight.position.set(120, 180, 140);
+    scene.add(keyLight);
+    const fillLight = new THREE.DirectionalLight(0x7daaff, 0.8);
+    fillLight.position.set(-120, 40, -100);
+    scene.add(fillLight);
+
+    const grid = new THREE.GridHelper(500, 50, 0x405273, 0x26344e);
+    grid.position.y = -0.01;
+    scene.add(grid);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.06;
+    controls.autoRotate = true;
+    controls.autoRotateSpeed = 1.1;
+
+    let model = null;
+    let originalMaterial = null;
+    let wireframe = false;
+    let initialCamera = null;
+    let initialTarget = new THREE.Vector3();
+
+    function fitModel(object) {
+      const box = new THREE.Box3().setFromObject(object);
+      const size = box.getSize(new THREE.Vector3());
+      const center = box.getCenter(new THREE.Vector3());
+      object.position.sub(center);
+      const maxDim = Math.max(size.x, size.y, size.z) || 1;
+      const distance = maxDim * 2.25;
+      camera.position.set(distance, distance * 0.78, distance);
+      camera.near = Math.max(maxDim / 1000, 0.01);
+      camera.far = maxDim * 100;
+      camera.updateProjectionMatrix();
+      controls.target.set(0, 0, 0);
+      controls.minDistance = maxDim * 0.15;
+      controls.maxDistance = maxDim * 15;
+      controls.update();
+      initialCamera = camera.position.clone();
+      initialTarget.copy(controls.target);
+      document.getElementById('dimX').textContent = size.x.toFixed(2);
+      document.getElementById('dimY').textContent = size.y.toFixed(2);
+      document.getElementById('dimZ').textContent = size.z.toFixed(2);
+    }
+
+    new STLLoader().load(
+      MODEL_URL,
+      geometry => {
+        geometry.computeVertexNormals();
+        originalMaterial = new THREE.MeshStandardMaterial({
+          color: 0x9db8dc, metalness: 0.32, roughness: 0.38
+        });
+        model = new THREE.Mesh(geometry, originalMaterial);
+        scene.add(model);
+        fitModel(model);
+        document.getElementById('triangles').textContent =
+          Math.round(geometry.index ? geometry.index.count / 3 : geometry.attributes.position.count / 3).toLocaleString();
+        status.textContent = 'Model loaded';
+      },
+      event => {
+        if (event.total) status.textContent = `Loading ${Math.round(event.loaded / event.total * 100)}%`;
+      },
+      err => {
+        console.error(err);
+        status.textContent = 'Unable to load model';
+        errorBox.style.display = 'block';
+        errorBox.textContent = 'The STL could not be loaded. Check that final-comp2.stl is in the same folder as index.html and that you opened the site through GitHub Pages or a local web server.';
+      }
+    );
+
+    document.getElementById('reset').addEventListener('click', () => {
+      if (!initialCamera) return;
+      camera.position.copy(initialCamera);
+      controls.target.copy(initialTarget);
+      controls.update();
+    });
+    document.getElementById('rotate').addEventListener('click', event => {
+      controls.autoRotate = !controls.autoRotate;
+      event.currentTarget.classList.toggle('active', controls.autoRotate);
+    });
+    document.getElementById('wireframe').addEventListener('click', event => {
+      if (!model) return;
+      wireframe = !wireframe;
+      model.material.wireframe = wireframe;
+      event.currentTarget.classList.toggle('active', wireframe);
+    });
+
+    addEventListener('resize', () => {
+      camera.aspect = innerWidth / innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(innerWidth, innerHeight);
+    });
+
+    function animate() {
+      requestAnimationFrame(animate);
+      controls.update();
+      renderer.render(scene, camera);
+    }
+    animate();
+  </script>
+</body>
+</html>
